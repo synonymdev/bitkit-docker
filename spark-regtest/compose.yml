@@ -14,7 +14,7 @@
 # Every service is prefixed `spark-` and published in 23000-23999 (README "Ports").
 
 x-spark-tools: &spark-tools
-  image: bitkit-spark-tools:7b61242
+  image: bitkit-spark-tools:7b61242-ldk-ssp1
   profiles: [spark]
   build:
     context: .
@@ -71,11 +71,13 @@ x-spark-operator: &spark-operator
     DKG_BATCH_SIZE: '2000'
 
 x-spark-ldk-node: &spark-ldk-node
-  image: bitkit-spark-ldk-server:7b61242
+  image: bitkit-spark-ldk-server:856f82c-ssp1
   profiles: [spark]
   build:
-    context: https://github.com/breez/spark-sdk.git#7b61242274e068861d66dc6de7527671e2926cf0:crates/spark-itest/docker
+    context: .
     dockerfile: ldk-server.dockerfile
+    additional_contexts:
+      ldk_source: https://github.com/JssDWt/ldk-server.git#856f82c17da0dbb52657254deecb8045ca573fa2
   restart: unless-stopped
   healthcheck:
     test: [CMD, test, -f, /data/tls.crt]

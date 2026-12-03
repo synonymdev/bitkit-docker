@@ -1,0 +1,82 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index f7e4b5c..1c55cef 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1264,7 +1264,7 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
+ [[package]]
+ name = "ldk-node"
+ version = "0.8.0+git"
+-source = "git+https://github.com/JssDWt/ldk-node?branch=ssp#febf96fb64e437162e8767cd35ee35a44035b415"
++source = "git+https://github.com/breez/ldk-node?rev=17f01bb5d244ec330e8b2c947ec8339a99e027a3#17f01bb5d244ec330e8b2c947ec8339a99e027a3"
+ dependencies = [
+  "async-trait",
+  "base64 0.22.1",
+diff --git a/Cargo.toml b/Cargo.toml
+index 7dd6207..a99a68c 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -15,7 +15,7 @@ panic = "abort"
+ # receive-for-hash, keys its payment store by (id, direction), and records a held
+ # payment's claim deadline. Drop this patch once the changes land upstream.
+ [patch."https://github.com/lightningdevkit/ldk-node"]
+-ldk-node = { git = "https://github.com/JssDWt/ldk-node", branch = "ssp" }
++ldk-node = { git = "https://github.com/breez/ldk-node", rev = "17f01bb5d244ec330e8b2c947ec8339a99e027a3" }
+ 
+ # Override every lightning-* crate to the fork branch carrying the self-payment
+ # change, based on the revision ldk-node pins, so the graph resolves to one set.
+diff --git a/ldk-server-grpc/src/proto/types.proto b/ldk-server-grpc/src/proto/types.proto
+index af603dd..baddc61 100644
+--- a/ldk-server-grpc/src/proto/types.proto
++++ b/ldk-server-grpc/src/proto/types.proto
+@@ -97,6 +97,13 @@ message Bolt11 {
+   // deadline to meet. Reading it back is the only way to learn how long a held
+   // payment has left, since nothing else recorded about the payment implies it.
+   optional uint32 claim_deadline = 5;
++
++  // The amount, in thousands of a satoshi, the payment carried when it last
++  // became claimable.
++  //
++  // Set for an inbound payment that was held. For an invoice that names no
++  // amount, reading it back is the only way to learn what a held payment carries.
++  optional uint64 claimable_amount_msat = 6;
+ }
+ 
+ // Represents a BOLT 12 ‘offer’ payment, i.e., a payment for an Offer.
+diff --git a/ldk-server-grpc/src/types.rs b/ldk-server-grpc/src/types.rs
+index a46317b..df3ca11 100644
+--- a/ldk-server-grpc/src/types.rs
++++ b/ldk-server-grpc/src/types.rs
+@@ -173,6 +173,13 @@ pub struct Bolt11 {
+ 	/// payment has left, since nothing else recorded about the payment implies it.
+ 	#[prost(uint32, optional, tag = "5")]
+ 	pub claim_deadline: ::core::option::Option<u32>,
++	/// The amount, in thousands of a satoshi, the payment carried when it last
++	/// became claimable.
++	///
++	/// Set for an inbound payment that was held. For an invoice that names no
++	/// amount, reading it back is the only way to learn what a held payment carries.
++	#[prost(uint64, optional, tag = "6")]
++	pub claimable_amount_msat: ::core::option::Option<u64>,
+ }
+ /// Represents a BOLT 12 ‘offer’ payment, i.e., a payment for an Offer.
+ #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+diff --git a/ldk-server/src/util/proto_adapter.rs b/ldk-server/src/util/proto_adapter.rs
+index 8eb135e..bde36ec 100644
+--- a/ldk-server/src/util/proto_adapter.rs
++++ b/ldk-server/src/util/proto_adapter.rs
+@@ -161,6 +161,7 @@ pub(crate) fn payment_kind_to_proto(
+ 			secret,
+ 			counterparty_skimmed_fee_msat,
+ 			claim_deadline,
++			claimable_amount_msat,
+ 		} => ldk_server_grpc::types::PaymentKind {
+ 			kind: Some(Bolt11(ldk_server_grpc::types::Bolt11 {
+ 				hash: hash.to_string(),
+@@ -168,6 +169,7 @@ pub(crate) fn payment_kind_to_proto(
+ 				secret: secret.map(|s| Bytes::copy_from_slice(&s.0)),
+ 				counterparty_skimmed_fee_msat,
+ 				claim_deadline,
++				claimable_amount_msat,
+ 			})),
+ 		},
+ 		PaymentKind::Bolt12Offer { hash, preimage, secret, offer_id, payer_note, quantity } => {

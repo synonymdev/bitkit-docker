@@ -730,7 +730,7 @@ See [docs/trezor-emulator.md](docs/trezor-emulator.md) for helper internals, env
 
 #### Spark Regtest and Emergency Exits
 
-The `spark` profile runs a Spark network of your own on this chain: three Spark operators (the last public operator, `breez/spark@b54845c`, patched), the Spark service provider and its Lightning nodes from `breez/spark-sdk@7b6124227` (patched for Spark SDK 0.28 wallets), and mempool.space as the explorer and chain API. Use it for local Spark development, offline E2E and emergency-exit tests with stopped operators; shared CI stays on Lightspark's hosted regtest. [docs/spark-regtest.md](docs/spark-regtest.md) has the details.
+The `spark` profile runs a Spark network of your own on this chain: three Spark operators (the last public operator, `breez/spark@b54845c`, patched), the Spark service provider from `breez/spark-sdk@7b6124227` (patched for Spark SDK 0.28 wallets), its Lightning nodes from the public `JssDWt/ldk-server` SSP fork, and mempool.space as the explorer and chain API. Use it for local Spark development, offline E2E and emergency-exit tests with stopped operators; shared CI stays on Lightspark's hosted regtest. [docs/spark-regtest.md](docs/spark-regtest.md) has the details.
 
 ```bash
 ./spark up                          # build and start, then wait until a wallet can connect (the first start takes a while)
