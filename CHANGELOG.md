@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Build the local Spark Lightning nodes and CLI from publicly fetchable sources on a cold Docker cache.
+- Restore cold builds of the local Spark Lightning nodes, CLI, SSP and LNURL server using public sources.
 - Press the Jade emulator's buttons again when a busy host drops one, so `./scripts/jade-emulator press` sequences reach the intended screen
 - Swap Spark leaves on the `spark` profile with Spark SDK 0.28.3 wallets, so a send pays any amount instead of only exact leaf sums
 - Build the `vss-server` image again: bump the submodule to synonymdev/vss-server#3, which moves its Dockerfile to Debian bookworm after bullseye's security packages left `deb.debian.org`

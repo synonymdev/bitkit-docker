@@ -12,12 +12,15 @@ index f7e4b5c..1c55cef 100644
   "async-trait",
   "base64 0.22.1",
 diff --git a/Cargo.toml b/Cargo.toml
-index 7dd6207..a99a68c 100644
+index 7dd6207..1e0c4a8 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -15,7 +15,7 @@ panic = "abort"
- # receive-for-hash, keys its payment store by (id, direction), and records a held
- # payment's claim deadline. Drop this patch once the changes land upstream.
+@@ -14,8 +14,7 @@ panic = "abort"
+-# Resolve ldk-node to the JssDWt fork, which exposes min_final_cltv_expiry_delta on
+-# receive-for-hash, keys its payment store by (id, direction), and records a held
+-# payment's claim deadline. Drop this patch once the changes land upstream.
++# Use the fixture's LDK node revision for held invoices, self-payments and
++# duplicate-payment protection.
  [patch."https://github.com/lightningdevkit/ldk-node"]
 -ldk-node = { git = "https://github.com/JssDWt/ldk-node", branch = "ssp" }
 +ldk-node = { git = "https://github.com/breez/ldk-node", rev = "17f01bb5d244ec330e8b2c947ec8339a99e027a3" }

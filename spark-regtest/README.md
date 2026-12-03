@@ -7,7 +7,7 @@ explains how to use it.
 | --- | --- |
 | `compose.yml` | Every Spark service, prefixed `spark-`, in the `spark` profile |
 | `operator.dockerfile`, `operator-status-filter.patch`, `operator-adaptor-v2.patch` | The operator from `breez/spark@b54845c`, patched |
-| `sspd.dockerfile`, `sspd-silent-payment-proof.patch` | The SSP from `breez/spark-sdk@7b6124227`, with upstream's `ce29ca045` |
+| `spark-sdk.dockerfile`, `sspd-silent-payment-proof.patch` | The SSP and LNURL from `breez/spark-sdk@7b6124227`, with upstream's `ce29ca045` for the SSP and a public mirror of the locked Boltz commit for both |
 | `ldk-server.dockerfile`, `ldk-server-ssp.patch` | Both Lightning nodes and their CLI, built from the public SSP fork |
 | `migrations.dockerfile` | The operators' database schema from the same commit |
 | `tools.dockerfile`, `scripts/` | The image the setup scripts run in, with the SSP's and the Lightning nodes' CLIs |
@@ -37,5 +37,5 @@ What differs:
   pins the same duplicate-payment protection as the original fixture.
 - `summary.sh` prints `./spark` commands.
 
-Breez's current operator is private, so the operator stays on `b54845c` and the rest on the spark-sdk commit built on
-it. When a Spark SDK release asks the SSP for something new, backport the SSP change from spark-sdk as another patch.
+Breez's current operator is private, so the operator stays on `b54845c` and the SSP and LNURL stay on the compatible spark-sdk
+revision. When a Spark SDK release asks the SSP for something new, backport the SSP change from spark-sdk as another patch.
