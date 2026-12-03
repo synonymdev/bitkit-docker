@@ -8,14 +8,15 @@ The `spark` profile runs a Spark network of your own on bitkit-docker's regtest 
 - mempool.space (frontend and backend) as the explorer and the chain API the Spark SDK reads.
 
 Use it for local development, offline E2E runs and emergency-exit tests, where you need to stop the operators and
-mine to timelock maturity. Shared CI and staging stay on Lightspark's hosted regtest, which Breez tests on too.
+mine to timelock maturity. The Android and iOS local Spark nightlies run this fixture. Staging uses Lightspark's hosted regtest.
 
 ## What runs
 
 | Part | Version |
 | --- | --- |
 | Operators | `breez/spark@b54845c`, the last public operator commit, with `spark-regtest/operator-status-filter.patch` and `spark-regtest/operator-adaptor-v2.patch` |
-| SSP, Lightning nodes, LNURL server | `breez/spark-sdk@7b6124227`, the last commit on that operator, with `spark-regtest/sspd-silent-payment-proof.patch` |
+| SSP and LNURL server | `breez/spark-sdk@7b6124227`, with the original Boltz commit `aea35af1` from its public mirror. The SSP also includes `spark-regtest/sspd-silent-payment-proof.patch`. |
+| Lightning nodes and CLI | `JssDWt/ldk-server@856f82c` with `spark-regtest/ldk-server-ssp.patch`. The patch exposes the held payment amount expected by the SSP and pins `breez/ldk-node@17f01bb5` for duplicate-invoice protection. |
 | data-sync | `breez/data-sync@adaa7b1` |
 | Chain | `spark-bitcoind` (Bitcoin Core 31.0), peered with bitkit-docker's `bitcoind` |
 | Explorer and chain API | `mempool/backend` and `mempool/frontend` v3.3.1 on `mempool/electrs` v3.3.0 |

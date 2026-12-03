@@ -7,7 +7,8 @@ explains how to use it.
 | --- | --- |
 | `compose.yml` | Every Spark service, prefixed `spark-`, in the `spark` profile |
 | `operator.dockerfile`, `operator-status-filter.patch`, `operator-adaptor-v2.patch` | The operator from `breez/spark@b54845c`, patched |
-| `sspd.dockerfile`, `sspd-silent-payment-proof.patch` | The SSP from `breez/spark-sdk@7b6124227`, with upstream's `ce29ca045` |
+| `spark-sdk.dockerfile`, `sspd-silent-payment-proof.patch` | The SSP and LNURL from `breez/spark-sdk@7b6124227`, with upstream's `ce29ca045` for the SSP and a public mirror of the locked Boltz commit for both |
+| `ldk-server.dockerfile`, `ldk-server-ssp.patch` | Both Lightning nodes and their CLI, built from the public SSP fork |
 | `migrations.dockerfile` | The operators' database schema from the same commit |
 | `tools.dockerfile`, `scripts/` | The image the setup scripts run in, with the SSP's and the Lightning nodes' CLIs |
 | `config/` | nginx for the operator proxy and mempool, and the databases Postgres creates |
@@ -31,8 +32,10 @@ What differs:
 - `ready.sh` says when that wallet cannot fund the SSP, and its wait for the chain API keeps the startup deadline.
 - Mining defaults to on request once the stack is ready.
 - The SSP carries upstream's `ce29ca045` (the `silent_payment_proof` field, always null), which Spark SDK 0.28 asks for.
-  Newer SSPs cannot talk to the public operator, so the SSP, ldk-server and LNURL server stay on `7b6124227`.
+  Newer SSPs cannot talk to the public operator, so the SSP and LNURL server stay on `7b6124227`.
+- The Lightning nodes use the public SSP fork of ldk-server. Its patch exposes the stored claimable amount and
+  pins the same duplicate-payment protection as the original fixture.
 - `summary.sh` prints `./spark` commands.
 
-Breez's current operator is private, so the operator stays on `b54845c` and the rest on the spark-sdk commit built on
-it. When a Spark SDK release asks the SSP for something new, backport the SSP change from spark-sdk as another patch.
+Breez's current operator is private, so the operator stays on `b54845c` and the SSP and LNURL stay on the compatible spark-sdk
+revision. When a Spark SDK release asks the SSP for something new, backport the SSP change from spark-sdk as another patch.

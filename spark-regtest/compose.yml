@@ -5,16 +5,22 @@
 #
 # Adapted from breez/spark-sdk's regtest/local (MIT, see spark-regtest/README.md):
 # - The operators are the last public Spark operator, breez/spark@b54845c, with two patches (operator.dockerfile).
-# - The SSP, its Lightning node and the LNURL server are built from spark-sdk 7b6124227, the last commit on that
-#   operator; a newer SSP cannot talk to it. The SSP carries one backport so Spark SDK 0.28 wallets work (sspd.dockerfile).
+# - The SSP and LNURL server use spark-sdk 7b6124227, with one SSP backport for Spark SDK 0.28 wallets.
+# - The Lightning nodes and CLI use the public SSP fork of ldk-server (ldk-server.dockerfile).
 # - spark-bitcoind is Bitcoin Core 31 peered with bitkit-docker's bitcoind, so both share one chain. Spark's
 #   transactions (v3 with P2A anchors, package relay) need Core 29 or later to relay, which the 26.0 node is not.
 #   Mine with `./spark mine` so they confirm: blocks mined on bitcoind leave them in spark-bitcoind's mempool.
 #
 # Every service is prefixed `spark-` and published in 23000-23999 (README "Ports").
 
+x-spark-sdk-build: &spark-sdk-build
+  context: .
+  dockerfile: spark-sdk.dockerfile
+  additional_contexts:
+    sdk: https://github.com/breez/spark-sdk.git#7b61242274e068861d66dc6de7527671e2926cf0
+
 x-spark-tools: &spark-tools
-  image: bitkit-spark-tools:7b61242
+  image: bitkit-spark-tools:7b61242-ldk-ssp1-boltz1
   profiles: [spark]
   build:
     context: .
@@ -71,11 +77,13 @@ x-spark-operator: &spark-operator
     DKG_BATCH_SIZE: '2000'
 
 x-spark-ldk-node: &spark-ldk-node
-  image: bitkit-spark-ldk-server:7b61242
+  image: bitkit-spark-ldk-server:856f82c-ssp1
   profiles: [spark]
   build:
-    context: https://github.com/breez/spark-sdk.git#7b61242274e068861d66dc6de7527671e2926cf0:crates/spark-itest/docker
+    context: .
     dockerfile: ldk-server.dockerfile
+    additional_contexts:
+      ldk_source: https://github.com/JssDWt/ldk-server.git#856f82c17da0dbb52657254deecb8045ca573fa2
   restart: unless-stopped
   healthcheck:
     test: [CMD, test, -f, /data/tls.crt]
@@ -276,13 +284,11 @@ services:
         condition: service_started
 
   spark-sspd:
-    image: bitkit-spark-sspd:7b61242
+    image: bitkit-spark-sspd:7b61242-boltz1
     profiles: [spark]
     build:
-      context: .
-      dockerfile: sspd.dockerfile
-      additional_contexts:
-        sdk: https://github.com/breez/spark-sdk.git#7b61242274e068861d66dc6de7527671e2926cf0
+      <<: *spark-sdk-build
+      target: sspd
     restart: unless-stopped
     environment:
       SSPD_DB_URL: postgres://postgres:postgres@spark-postgres:5432/sspd
@@ -323,11 +329,11 @@ services:
 
   # Serves the lightning addresses wallets register with it, with invoices from the SSP.
   spark-lnurl:
-    image: bitkit-spark-lnurl:7b61242
+    image: bitkit-spark-lnurl:7b61242-boltz1
     profiles: [spark]
     build:
-      context: https://github.com/breez/spark-sdk.git#7b61242274e068861d66dc6de7527671e2926cf0
-      dockerfile: crates/breez-sdk/lnurl/Dockerfile
+      <<: *spark-sdk-build
+      target: lnurl
     restart: unless-stopped
     environment:
       BREEZ_LNURL_NETWORK: regtest
