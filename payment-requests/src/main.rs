@@ -13,9 +13,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use std::collections::HashMap;
 use chrono::{Duration, SecondsFormat, Utc};
 use paykit_lib::{
-    BillingPeriod, PaymentAmount, PaymentDeadline, PaymentEndpointIdentifier, PaymentReference,
+    BillingPeriod, PaymentAmount, PaymentDeadline, PaymentEndpointIdentifier, PaymentEndpointPayload, PaymentReference,
     PaymentRequestId, PaymentRequestTerms, Recurrence, RecurrenceConfig, RecurrenceUnit,
 };
 use paykit_sdk::{
@@ -33,6 +34,8 @@ const HOMESERVER: &str = "pubky8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435
 const ENDPOINT: &str = "btc-regtest-p2wpkh";
 // the identifier Bitkit reads an LNURL-pay endpoint from (`MethodId.Lnurl`)
 const LNURL_ENDPOINT: &str = "btc-lightning-lnurl";
+// the identifier Bitkit reads a BOLT11 invoice from (`MethodId.Bolt11`)
+const BOLT11_ENDPOINT: &str = "btc-lightning-bolt11";
 
 #[derive(Clone)]
 struct SessionProvider(Arc<Mutex<Option<PubkySessionAccess>>>);
@@ -134,6 +137,9 @@ struct RequestInput {
     // an LNURL-pay string (`GET :23010/generate/pay` of the lane's LNURL fixture): the request then accepts only `btc-lightning-lnurl`,
     // which the private payment list sent with it offers (bitkit-android#1401 J19, 7 Oct)
     lnurl: Option<String>,
+    // a BOLT11 invoice for exactly `amount_sats`: the request then accepts both `btc-regtest-p2wpkh` and `btc-lightning-bolt11`,
+    // bound to this request's terms with the regtest address, so a later request's invoice never replaces it
+    bolt11: Option<String>,
     // when the proposal itself expires (the acceptance deadline), apart from the payment deadline
     proposal_expires_at: Option<String>,
 }
@@ -391,7 +397,13 @@ async fn issue(State(app): State<Arc<App>>, Json(input): Json<RequestInput>) -> 
             "btc",
         )?,
         PaymentReference::new(input.reference)?,
-        vec![PaymentEndpointIdentifier::new(if input.lnurl.is_some() { LNURL_ENDPOINT } else { ENDPOINT })?],
+        if input.lnurl.is_some() {
+            vec![PaymentEndpointIdentifier::new(LNURL_ENDPOINT)?]
+        } else if input.bolt11.is_some() {
+            vec![PaymentEndpointIdentifier::new(ENDPOINT)?, PaymentEndpointIdentifier::new(BOLT11_ENDPOINT)?]
+        } else {
+            vec![PaymentEndpointIdentifier::new(ENDPOINT)?]
+        },
     )
     .proposal_expires_at(input.proposal_expires_at);
     if let Some(lnurl) = input.lnurl {
@@ -400,6 +412,18 @@ async fn issue(State(app): State<Arc<App>>, Json(input): Json<RequestInput>) -> 
         }
         *app.lnurl.lock().unwrap() = Some(lnurl);
     }
+    let terms = if let Some(bolt11) = input.bolt11 {
+        if !bolt11.to_ascii_lowercase().starts_with("lnbcrt") {
+            return Err(anyhow!("bolt11 must be a regtest invoice (lnbcrt...)").into());
+        }
+        let endpoints = HashMap::from([
+            (PaymentEndpointIdentifier::new(ENDPOINT)?, PaymentEndpointPayload::new(json!({ "value": app.address }).to_string())),
+            (PaymentEndpointIdentifier::new(BOLT11_ENDPOINT)?, PaymentEndpointPayload::new(json!({ "value": bolt11 }).to_string())),
+        ]);
+        terms.required_app_id(Some(app.receiver_path.clone())).payment_endpoints(Some(endpoints))
+    } else {
+        terms
+    };
     let fixed_id = input.payment_request_id;
     let terms = if let Some(start) = input.monthly_starts_at {
         let recurrence = Recurrence::try_from(RecurrenceConfig {

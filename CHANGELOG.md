@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Accept a `bolt11` regtest invoice on the payment-request fixture's `POST /request`, bound to that request with the regtest address, so it accepts `btc-lightning-bolt11` and on-chain
 - Run a seeded, PIN-locked Blockstream Jade emulator (`jade-emulator` profile, `./scripts/jade-emulator`) for every Jade flow in the apps, with its buttons, PIN pad and passphrase keyboard scriptable
 - Lock the emulated Trezor behind a PIN with `TREZOR_PIN`, and enter it with `./scripts/trezor-emulator pin <PIN>`, so the apps' Trezor PIN flows run on an emulator
 - Run a Pubky Swaps provider on this stack's LND and Electrum (`pubky-swaps` profile) for the apps' swap route journeys
