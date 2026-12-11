@@ -428,8 +428,9 @@ string such as the LNURL fixture's `GET /generate/pay`: the request then
 accepts only `btc-lightning-lnurl`, which the private payment list sent with it
 offers beside the regtest address. A `bolt11` field, a regtest BOLT11 invoice
 (`lnbcrt...`) for exactly `amount_sats`, makes the request accept both
-`btc-regtest-p2wpkh` and `btc-lightning-bolt11` and offers the invoice in the
-private payment list, so the wallet can choose between on-chain and Lightning.
+`btc-regtest-p2wpkh` and `btc-lightning-bolt11` and binds the invoice and the
+regtest address to that request's terms, so the wallet can choose between
+on-chain and Lightning, and a later request's invoice never replaces it.
 `/pay` funds the issuer's bitcoind wallet by
 mining to it when it holds less than the payment and a fee.
 
