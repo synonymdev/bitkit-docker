@@ -431,6 +431,10 @@ offers beside the regtest address. A `bolt11` field, a regtest BOLT11 invoice
 `btc-regtest-p2wpkh` and `btc-lightning-bolt11` and binds the invoice and the
 regtest address to that request's terms, so the wallet can choose between
 on-chain and Lightning, and a later request's invoice never replaces it.
+`bolt11` is refused with `lnurl`, with `monthly_starts_at`, while the endpoints
+are withheld, when the invoice is invalid or not for exactly `amount_sats`, and
+when the request would pass the 1,000 bytes one Paykit message carries. Its
+expiry is not checked, so issue a fresh invoice.
 `/pay` funds the issuer's bitcoind wallet by
 mining to it when it holds less than the payment and a fee.
 
