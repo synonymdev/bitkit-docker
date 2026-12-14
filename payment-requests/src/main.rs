@@ -13,10 +13,13 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use std::collections::HashMap;
 use chrono::{Duration, SecondsFormat, Utc};
+use lightning_invoice::{Bolt11Invoice, Currency};
 use paykit_lib::{
-    BillingPeriod, PaymentAmount, PaymentDeadline, PaymentEndpointIdentifier, PaymentReference,
-    PaymentRequestId, PaymentRequestTerms, Recurrence, RecurrenceConfig, RecurrenceUnit,
+    serialize_payment_request_event, BillingPeriod, EventId, PaymentAmount, PaymentDeadline, PaymentEndpointIdentifier,
+    PaymentEndpointPayload, PaymentReference, PaymentRequest, PaymentRequestEvent, PaymentRequestId, PaymentRequestTerms,
+    Recurrence, RecurrenceConfig, RecurrenceUnit,
 };
 use paykit_sdk::{
     PubkySharedStateStorage, StorageAdapter, LinkedPeerState, PaykitAppCapabilities, PaykitAppId, PaykitApp, PaykitSdk,
@@ -33,6 +36,10 @@ const HOMESERVER: &str = "pubky8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435
 const ENDPOINT: &str = "btc-regtest-p2wpkh";
 // the identifier Bitkit reads an LNURL-pay endpoint from (`MethodId.Lnurl`)
 const LNURL_ENDPOINT: &str = "btc-lightning-lnurl";
+// the identifier Bitkit reads a BOLT11 invoice from (`MethodId.Bolt11`)
+const BOLT11_ENDPOINT: &str = "btc-lightning-bolt11";
+// the plaintext one Paykit message carries (`PUBKY_NOISE_MSG_LEN`)
+const MESSAGE_MAX_BYTES: usize = 1_000;
 
 #[derive(Clone)]
 struct SessionProvider(Arc<Mutex<Option<PubkySessionAccess>>>);
@@ -134,6 +141,9 @@ struct RequestInput {
     // an LNURL-pay string (`GET :23010/generate/pay` of the lane's LNURL fixture): the request then accepts only `btc-lightning-lnurl`,
     // which the private payment list sent with it offers (bitkit-android#1401 J19, 7 Oct)
     lnurl: Option<String>,
+    // a BOLT11 invoice for exactly `amount_sats`: the request then accepts both `btc-regtest-p2wpkh` and `btc-lightning-bolt11`,
+    // bound to this request's terms with the regtest address, so a later request's invoice never replaces it
+    bolt11: Option<String>,
     // when the proposal itself expires (the acceptance deadline), apart from the payment deadline
     proposal_expires_at: Option<String>,
 }
@@ -374,13 +384,35 @@ async fn sync(State(app): State<Arc<App>>, Json(input): Json<Peer>) -> ApiResult
     Ok(Json(sync_locked(&app, peer).await?))
 }
 
-async fn issue(State(app): State<Arc<App>>, Json(input): Json<RequestInput>) -> ApiResult {
-    let _guard = app.operation.lock().await;
-    let peer = input.peer.parsed()?;
+/// The terms of a `/request`. Refuses an input the fixture cannot issue, before the caller changes any state.
+fn request_terms(input: &RequestInput, app_id: &PaykitAppId, address: &str, withheld: bool) -> Result<PaymentRequestTerms> {
     if input.amount_sats == 0 || input.reference.is_empty() {
-        return Err(anyhow!("amount_sats and reference are required").into());
+        bail!("amount_sats and reference are required");
     }
-    let now = Utc::now();
+    if let Some(lnurl) = &input.lnurl {
+        if !lnurl.to_ascii_lowercase().starts_with("lnurl1") {
+            bail!("lnurl must be a bech32 LNURL (lnurl1...)");
+        }
+    }
+    if let Some(bolt11) = &input.bolt11 {
+        if input.lnurl.is_some() {
+            bail!("bolt11 and lnurl cannot be combined");
+        }
+        if input.monthly_starts_at.is_some() {
+            bail!("bolt11 cannot be used for a monthly request: one invoice pays one period");
+        }
+        // bound endpoints travel in the terms, so the app could pay the request without the withheld list
+        if withheld {
+            bail!("bolt11 cannot be used while the endpoints are withheld");
+        }
+        let invoice: Bolt11Invoice = bolt11.parse().map_err(|error| anyhow!("bolt11 is not a valid invoice: {error}"))?;
+        if invoice.currency() != Currency::Regtest {
+            bail!("bolt11 must be a regtest invoice (lnbcrt...)");
+        }
+        if invoice.amount_milli_satoshis().is_none_or(|msats| Some(msats) != input.amount_sats.checked_mul(1_000)) {
+            bail!("bolt11 must be an invoice for exactly amount_sats");
+        }
+    }
     let terms = PaymentRequestTerms::builder(
         PaymentAmount::new(
             format!(
@@ -390,18 +422,26 @@ async fn issue(State(app): State<Arc<App>>, Json(input): Json<RequestInput>) -> 
             ),
             "btc",
         )?,
-        PaymentReference::new(input.reference)?,
-        vec![PaymentEndpointIdentifier::new(if input.lnurl.is_some() { LNURL_ENDPOINT } else { ENDPOINT })?],
+        PaymentReference::new(input.reference.clone())?,
+        if input.lnurl.is_some() {
+            vec![PaymentEndpointIdentifier::new(LNURL_ENDPOINT)?]
+        } else if input.bolt11.is_some() {
+            vec![PaymentEndpointIdentifier::new(ENDPOINT)?, PaymentEndpointIdentifier::new(BOLT11_ENDPOINT)?]
+        } else {
+            vec![PaymentEndpointIdentifier::new(ENDPOINT)?]
+        },
     )
-    .proposal_expires_at(input.proposal_expires_at);
-    if let Some(lnurl) = input.lnurl {
-        if !lnurl.to_ascii_lowercase().starts_with("lnurl1") {
-            return Err(anyhow!("lnurl must be a bech32 LNURL (lnurl1...)").into());
-        }
-        *app.lnurl.lock().unwrap() = Some(lnurl);
-    }
-    let fixed_id = input.payment_request_id;
-    let terms = if let Some(start) = input.monthly_starts_at {
+    .proposal_expires_at(input.proposal_expires_at.clone());
+    let terms = if let Some(bolt11) = &input.bolt11 {
+        let endpoints = HashMap::from([
+            (PaymentEndpointIdentifier::new(ENDPOINT)?, PaymentEndpointPayload::new(json!({ "value": address }).to_string())),
+            (PaymentEndpointIdentifier::new(BOLT11_ENDPOINT)?, PaymentEndpointPayload::new(json!({ "value": bolt11 }).to_string())),
+        ]);
+        terms.required_app_id(Some(app_id.clone())).payment_endpoints(Some(endpoints))
+    } else {
+        terms
+    };
+    let terms = if let Some(start) = input.monthly_starts_at.clone() {
         let recurrence = Recurrence::try_from(RecurrenceConfig {
             every: 1,
             unit: RecurrenceUnit::Month,
@@ -417,27 +457,57 @@ async fn issue(State(app): State<Arc<App>>, Json(input): Json<RequestInput>) -> 
     } else if input.no_deadline.unwrap_or(false) {
         terms
     } else {
-        let deadline = input.deadline_at.unwrap_or_else(|| {
-            (now + Duration::days(7)).to_rfc3339_opts(SecondsFormat::Secs, true)
+        let deadline = input.deadline_at.clone().unwrap_or_else(|| {
+            (Utc::now() + Duration::days(7)).to_rfc3339_opts(SecondsFormat::Secs, true)
         });
         terms.payment_deadline(Some(PaymentDeadline::At {
             timestamp: deadline,
         }))
     };
+    let terms = terms.build()?;
+    // the ids the SDK generates have the length of these
+    let event = PaymentRequestEvent::Request(PaymentRequest::new(EventId::new_v4(), PaymentRequestId::new_v4(), terms.clone()));
+    let size = serialize_payment_request_event(app_id, &event)?.len();
+    if size > MESSAGE_MAX_BYTES {
+        bail!("the request takes {size} bytes, over the {MESSAGE_MAX_BYTES} one message carries: use a shorter invoice or reference");
+    }
+    Ok(terms)
+}
+
+/// The id a journey names, in the canonical spelling the size check measures: braces or a `urn:uuid:` prefix would lengthen the message.
+fn fixed_request_id(input: &RequestInput) -> Result<Option<String>> {
+    Ok(input.payment_request_id.clone().map(PaymentRequestId::new).transpose()?.map(|id| id.to_string()))
+}
+
+/// The app a proof names as paid: the one the request is bound to, or Bitkit for an unbound request.
+fn proof_app(required: Option<&PaykitAppId>) -> Result<PaykitAppId> {
+    Ok(match required {
+        Some(app_id) => app_id.clone(),
+        None => PaykitAppId::new("bitkit")?,
+    })
+}
+
+async fn issue(State(app): State<Arc<App>>, Json(input): Json<RequestInput>) -> ApiResult {
+    let _guard = app.operation.lock().await;
+    let peer = input.peer.parsed()?;
+    let withheld = *app.withheld.lock().await;
+    let terms = request_terms(&input, &app.receiver_path, &app.address, withheld)?;
+    let fixed_id = fixed_request_id(&input)?;
+    if let Some(lnurl) = input.lnurl {
+        *app.lnurl.lock().unwrap() = Some(lnurl);
+    }
     // rc62 apps show "waiting for updated private payment details" until the issuer's Private Payment List reached them: the list goes
     // out with the request, with the regtest endpoint of the fixture as its one private receiving detail.
     // While `/endpoints` withholds them, the list goes out empty: the request names an endpoint the app cannot resolve.
-    let withheld = *app.withheld.lock().await;
     app.sdk
         .enqueue_private_payment_list_with_receiving_details(peer.clone(), app.private_details(withheld))
         .await?;
     let mut record = app
         .sdk
-        .propose_payment_request(peer.clone(), terms.build()?)
+        .propose_payment_request(peer.clone(), terms)
         .await?;
     if let Some(fixed) = fixed_id {
         // the SDK names a proposal itself; the queued message is given the id the journey names before it goes out
-        PaymentRequestId::new(fixed.clone())?;
         let generated = record.payment_request_id.clone();
         let counterparty = peer.clone();
         let replacement = fixed.clone();
@@ -579,6 +649,7 @@ async fn pay_impl(app: Arc<App>, input: PayInput, existing_tx: bool) -> ApiResul
     {
         return Err(anyhow!("payment amount does not match BTC request").into());
     }
+    let payment_app_id = proof_app(terms.required_app_id.as_ref())?;
     let period = match (input.billing_period_start, input.billing_period_end) {
         (Some(start), Some(end)) => Some(BillingPeriod::new(start, end)?),
         (None, None) => None,
@@ -624,7 +695,7 @@ async fn pay_impl(app: Arc<App>, input: PayInput, existing_tx: bool) -> ApiResul
             peer.clone(),
             &id,
             period,
-            PaykitAppId::new("bitkit")?,
+            payment_app_id,
             PaymentEndpointIdentifier::new(ENDPOINT)?,
             proof,
         )
@@ -776,4 +847,84 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitcoin::{hashes::{sha256, Hash}, secp256k1::{Secp256k1, SecretKey}};
+    use lightning_invoice::{InvoiceBuilder, PaymentSecret};
+
+    fn invoice(currency: Currency, sats: Option<u64>, description: &str) -> String {
+        let key = SecretKey::from_slice(&[7; 32]).unwrap();
+        let mut builder = InvoiceBuilder::new(currency)
+            .description(description.into())
+            .payment_hash(sha256::Hash::from_byte_array([1; 32]))
+            .payment_secret(PaymentSecret([2; 32]))
+            .duration_since_epoch(std::time::Duration::from_secs(1_700_000_000))
+            .min_final_cltv_expiry_delta(144);
+        if let Some(sats) = sats {
+            builder = builder.amount_milli_satoshis(sats * 1_000);
+        }
+        builder.build_signed(|hash| Secp256k1::new().sign_ecdsa_recoverable(hash, &key)).unwrap().to_string()
+    }
+
+    fn valid() -> String {
+        invoice(Currency::Regtest, Some(30_000), "test")
+    }
+
+    fn input(fields: Value) -> RequestInput {
+        let mut body = json!({ "peer_pubky": "", "peer_path": "", "amount_sats": 30_000, "reference": "test" });
+        body.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        serde_json::from_value(body).unwrap()
+    }
+
+    fn terms_of(fields: Value, withheld: bool) -> Result<PaymentRequestTerms> {
+        request_terms(&input(fields), &PaykitAppId::new("paykit-server").unwrap(), "bcrt1qtest", withheld)
+    }
+
+    fn refusal(fields: Value, withheld: bool) -> String {
+        terms_of(fields, withheld).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_mixed_request_is_bound_to_the_issuer_and_its_proof_names_it() {
+        let terms = terms_of(json!({ "bolt11": valid() }), false).unwrap();
+        assert_eq!(proof_app(terms.required_app_id()).unwrap().as_str(), "paykit-server");
+        let plain = terms_of(json!({}), false).unwrap();
+        assert!(plain.required_app_id().is_none());
+        assert_eq!(proof_app(plain.required_app_id()).unwrap().as_str(), "bitkit");
+    }
+
+    #[test]
+    fn an_invoice_must_decode_and_match_the_amount() {
+        assert!(refusal(json!({ "bolt11": "lnbcrt1garbage" }), false).contains("not a valid invoice"));
+        assert!(refusal(json!({ "bolt11": invoice(Currency::Bitcoin, Some(30_000), "test") }), false).contains("regtest invoice"));
+        assert!(refusal(json!({ "bolt11": invoice(Currency::Regtest, Some(2_000), "test") }), false).contains("exactly amount_sats"));
+        assert!(refusal(json!({ "bolt11": invoice(Currency::Regtest, None, "test") }), false).contains("exactly amount_sats"));
+    }
+
+    #[test]
+    fn an_invoice_is_refused_where_it_cannot_be_bound() {
+        assert!(refusal(json!({ "bolt11": valid(), "lnurl": "lnurl1test" }), false).contains("cannot be combined"));
+        assert!(refusal(json!({ "bolt11": valid(), "monthly_starts_at": "2027-01-01T00:00:00Z" }), false).contains("monthly"));
+        assert!(refusal(json!({ "bolt11": valid() }), true).contains("withheld"));
+        assert!(terms_of(json!({}), true).is_ok());
+    }
+
+    #[test]
+    fn a_request_id_is_checked_and_made_canonical() {
+        const ID: &str = "71300000-0000-4000-8000-000000000001";
+        assert!(fixed_request_id(&input(json!({ "payment_request_id": "not-a-uuid" }))).is_err());
+        for spelling in [ID.to_string(), format!("{{{ID}}}"), format!("urn:uuid:{ID}"), ID.replace('-', "")] {
+            assert_eq!(fixed_request_id(&input(json!({ "payment_request_id": spelling }))).unwrap().as_deref(), Some(ID));
+        }
+        assert_eq!(fixed_request_id(&input(json!({}))).unwrap(), None);
+    }
+
+    #[test]
+    fn a_request_over_one_message_is_refused() {
+        let error = refusal(json!({ "bolt11": invoice(Currency::Regtest, Some(30_000), &"long ".repeat(100)) }), false);
+        assert!(error.contains("bytes"), "{error}");
+    }
 }
