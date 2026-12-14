@@ -389,9 +389,6 @@ fn request_terms(input: &RequestInput, app_id: &PaykitAppId, address: &str, with
     if input.amount_sats == 0 || input.reference.is_empty() {
         bail!("amount_sats and reference are required");
     }
-    if let Some(id) = &input.payment_request_id {
-        PaymentRequestId::new(id.clone())?;
-    }
     if let Some(lnurl) = &input.lnurl {
         if !lnurl.to_ascii_lowercase().starts_with("lnurl1") {
             bail!("lnurl must be a bech32 LNURL (lnurl1...)");
@@ -477,6 +474,11 @@ fn request_terms(input: &RequestInput, app_id: &PaykitAppId, address: &str, with
     Ok(terms)
 }
 
+/// The id a journey names, in the canonical spelling the size check measures: braces or a `urn:uuid:` prefix would lengthen the message.
+fn fixed_request_id(input: &RequestInput) -> Result<Option<String>> {
+    Ok(input.payment_request_id.clone().map(PaymentRequestId::new).transpose()?.map(|id| id.to_string()))
+}
+
 /// The app a proof names as paid: the one the request is bound to, or Bitkit for an unbound request.
 fn proof_app(required: Option<&PaykitAppId>) -> Result<PaykitAppId> {
     Ok(match required {
@@ -490,7 +492,7 @@ async fn issue(State(app): State<Arc<App>>, Json(input): Json<RequestInput>) -> 
     let peer = input.peer.parsed()?;
     let withheld = *app.withheld.lock().await;
     let terms = request_terms(&input, &app.receiver_path, &app.address, withheld)?;
-    let fixed_id = input.payment_request_id;
+    let fixed_id = fixed_request_id(&input)?;
     if let Some(lnurl) = input.lnurl {
         *app.lnurl.lock().unwrap() = Some(lnurl);
     }
@@ -871,11 +873,14 @@ mod tests {
         invoice(Currency::Regtest, Some(30_000), "test")
     }
 
-    fn terms_of(fields: Value, withheld: bool) -> Result<PaymentRequestTerms> {
+    fn input(fields: Value) -> RequestInput {
         let mut body = json!({ "peer_pubky": "", "peer_path": "", "amount_sats": 30_000, "reference": "test" });
         body.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
-        let input: RequestInput = serde_json::from_value(body).unwrap();
-        request_terms(&input, &PaykitAppId::new("paykit-server").unwrap(), "bcrt1qtest", withheld)
+        serde_json::from_value(body).unwrap()
+    }
+
+    fn terms_of(fields: Value, withheld: bool) -> Result<PaymentRequestTerms> {
+        request_terms(&input(fields), &PaykitAppId::new("paykit-server").unwrap(), "bcrt1qtest", withheld)
     }
 
     fn refusal(fields: Value, withheld: bool) -> String {
@@ -908,9 +913,13 @@ mod tests {
     }
 
     #[test]
-    fn a_request_id_is_checked_with_the_terms() {
-        assert!(refusal(json!({ "payment_request_id": "not-a-uuid" }), false).contains("UUID"));
-        assert!(terms_of(json!({ "payment_request_id": "71300000-0000-4000-8000-000000000001" }), false).is_ok());
+    fn a_request_id_is_checked_and_made_canonical() {
+        const ID: &str = "71300000-0000-4000-8000-000000000001";
+        assert!(fixed_request_id(&input(json!({ "payment_request_id": "not-a-uuid" }))).is_err());
+        for spelling in [ID.to_string(), format!("{{{ID}}}"), format!("urn:uuid:{ID}"), ID.replace('-', "")] {
+            assert_eq!(fixed_request_id(&input(json!({ "payment_request_id": spelling }))).unwrap().as_deref(), Some(ID));
+        }
+        assert_eq!(fixed_request_id(&input(json!({}))).unwrap(), None);
     }
 
     #[test]
