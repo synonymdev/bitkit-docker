@@ -380,6 +380,14 @@ async fn sync(State(app): State<Arc<App>>, Json(input): Json<Peer>) -> ApiResult
     Ok(Json(sync_locked(&app, peer).await?))
 }
 
+/// The app a proof names as paid: the one the request is bound to, or Bitkit for an unbound request.
+fn proof_app(required: Option<&PaykitAppId>) -> Result<PaykitAppId> {
+    Ok(match required {
+        Some(app_id) => app_id.clone(),
+        None => PaykitAppId::new("bitkit")?,
+    })
+}
+
 async fn issue(State(app): State<Arc<App>>, Json(input): Json<RequestInput>) -> ApiResult {
     let _guard = app.operation.lock().await;
     let peer = input.peer.parsed()?;
@@ -603,6 +611,7 @@ async fn pay_impl(app: Arc<App>, input: PayInput, existing_tx: bool) -> ApiResul
     {
         return Err(anyhow!("payment amount does not match BTC request").into());
     }
+    let payment_app_id = proof_app(terms.required_app_id.as_ref())?;
     let period = match (input.billing_period_start, input.billing_period_end) {
         (Some(start), Some(end)) => Some(BillingPeriod::new(start, end)?),
         (None, None) => None,
@@ -648,7 +657,7 @@ async fn pay_impl(app: Arc<App>, input: PayInput, existing_tx: bool) -> ApiResul
             peer.clone(),
             &id,
             period,
-            PaykitAppId::new("bitkit")?,
+            payment_app_id,
             PaymentEndpointIdentifier::new(ENDPOINT)?,
             proof,
         )
